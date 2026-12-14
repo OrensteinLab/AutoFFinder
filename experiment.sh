@@ -17,15 +17,12 @@ GENOME="${GENOME:-$ROOT/genome/hg38_only_chrs.fa}"
 GUIDES="${GUIDES:-$ROOT/sgRNAs.txt}"
 OUT_PREFIX="${OUT_PREFIX:-$ROOT/results/run}"
 
-# The in-tree image, ReLev/fpga/automata.hw.xclbin, currently hangs inside the
-# kernel and never returns a candidate: the static-variable resets in
-# fpga/krnl_automata.cpp stall the dataflow region. Until that is rebuilt, this
-# defaults to the last image known to complete. Override XCLBIN once the
-# in-tree image is fixed.
-XCLBIN="${XCLBIN:-/home/tjt7a/src/old/relev/automata.hw.xclbin}"
+# The image built by `make -C ReLev/fpga automata xclbin`. It must come from the
+# current kernel sources: older images either hang or ignore a changed guide
+# set or edit distance after their first call (see the README).
+XCLBIN="${XCLBIN:-$ROOT/ReLev/fpga/automata.hw.xclbin}"
 NATIVE_LIB="${NATIVE_LIB:-$ROOT/ReLev/fpga/librelev_jni.so}"
 XRT_SETUP="${XRT_SETUP:-/opt/xilinx/xrt/setup.sh}"
-KNOWN_HANGING_XCLBIN="$ROOT/ReLev/fpga/automata.hw.xclbin"
 
 # Alignment parameters: maxE maxM maxMB maxB, then threads, then
 # best-in-window and its window size, then the PAM and whether edits are
@@ -65,11 +62,6 @@ if [[ "$guide_count" -ne 128 ]]; then
     echo "error: fpga mode requires exactly 128 guides, but $GUIDES has $guide_count" >&2
     echo "       pad the guide file, or use a different candidate source" >&2
     exit 1
-fi
-
-if [[ "$(readlink -f -- "$XCLBIN")" == "$(readlink -f -- "$KNOWN_HANGING_XCLBIN")" ]]; then
-    echo "warning: $XCLBIN is the image that hangs inside the kernel." >&2
-    echo "         Expect no candidates and no completion until it is rebuilt." >&2
 fi
 
 # XRT provides the runtime the JNI library links against.

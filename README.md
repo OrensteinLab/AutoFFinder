@@ -96,22 +96,28 @@ This is the primary pipeline: ReLev generates candidates live on the FPGA and
 hands its raw records straight to Java, so **no intermediate candidate files are
 created or read**.
 
-> **Image compatibility: `ReLev/fpga/automata.hw.xclbin` hangs.** On a U280
-> with XRT 2.16.204, that image blocks indefinitely inside the kernel and never
-> returns a candidate. This is not a JNI fault: ReLev's own `fpga/host.exe`,
-> with the same image and a correct edit-distance byte, also hangs at
-> `Running Kernel` (killed after 105 s on chr21, zero matches), while an image
-> built from an earlier automaton revision processes the same input in 284 ms.
+> **Image compatibility.** The kernel must be built from the current
+> `ReLev/fpga/krnl_automata.cpp`. Two earlier generations of image exist and
+> neither is safe:
 >
-> The automaton itself is not the problem — `fpga/automata_single_file.cpp` is
-> byte-identical to the last known-good revision. The only functional
-> difference is in `fpga/krnl_automata.cpp`, which adds five static-variable
-> resets (`packetcounter`, `ragg_id`, `pattern_id`, `counter`) intended to make
-> the kernel safe for repeated invocation. Those resets stall the dataflow
-> region. Until that image is rebuilt without them, use an image built from the
-> earlier `krnl_automata.cpp` (this is what `experiment.sh` defaults to); see
-> [Running repeatedly on one device](#running-repeatedly-on-one-device) for why
-> the resets were added and how the host side compensates instead.
+> | Image built from | Behaviour |
+> | --- | --- |
+> | Kernel without per-invocation resets | Runs, but only reads the guides and edit distance on the **first call after the device is programmed**. Later calls silently reuse that first configuration and report positions with a running offset. Correct only if every call uses the same guides and edit distance. |
+> | Kernel with resets written as `packetcounter < NUM_AUTOMATA` | **Hangs** on any real input and never returns a candidate. |
+>
+> The hang is a Vitis HLS 2023.2 miscompile, not a design fault: once the
+> packet counter is reset per call, HLS turns the test `packetcounter < 128`
+> into `packetcounter == 128`. Packet 128 (the first data packet) is handled
+> correctly, every later packet is marked as configuration for a group that
+> does not exist, and the end-of-input marker is swallowed. The current source
+> tracks the configuration window with an explicit flag, which HLS compiles
+> correctly. See [Validate a new image](#validate-a-new-image) for a
+> two-minute check that tells the three behaviours apart.
+>
+> Images from those generations also took about two days to build. The current
+> automaton source keeps each automaton's state in two bit-vectors instead of
+> 328 separate members, which cuts the HLS compile from about 50 hours to under
+> 4 minutes without changing the matching logic.
 
 ### 1. Check the device is present
 
@@ -127,20 +133,55 @@ in `ReLev/fpga/host/relev_jni.cpp` and rebuild.
 ### 2. Build the FPGA image and JNI library
 
 A prebuilt `.xclbin` is intentionally not distributed, because FPGA images are
-platform-specific. After loading the Vitis and XRT environments:
+platform-specific. You need Vitis 2023.2 (the version the kernel was verified
+with), XRT, and the U280 platform package
+`xilinx_u280_gen3x16_xdma_1_202211_1` under `/opt/xilinx/platforms`.
 
 ```bash
+source /tools/Xilinx/Vitis/2023.2/settings64.sh
+source /opt/xilinx/xrt/setup.sh
 export JAVA_HOME=/path/to/jdk
-make -C ReLev/fpga automata
-make -C ReLev/fpga xclbin
-make -C ReLev/fpga jni
+
+make -C ReLev/fpga automata   # HLS compile  -> automata.hw.xo      (about 4 minutes)
+make -C ReLev/fpga xclbin     # link/P&R     -> automata.hw.xclbin  (about 3 hours)
+make -C ReLev/fpga jni        # JNI adapter  -> librelev_jni.so     (seconds)
+make -C ReLev/fpga host       # standalone host.exe, used for validation
 ```
 
-This produces `ReLev/fpga/automata.hw.xclbin` and
-`ReLev/fpga/librelev_jni.so`. **Both are required** — building only the JNI
-library is insufficient, because the `.xclbin` contains the repeated-invocation
-reset. Validate a newly generated `.xclbin` once on your U280 before relying on
-a full-genome result.
+The link step is long, so run the image build detached so that it survives
+your terminal:
+
+```bash
+cd ReLev/fpga
+nohup make automata xclbin > build.log 2>&1 &
+```
+
+Progress is in `build.log` and under `all_logs/hw/`. The link step reports six
+numbered tasks; on a 32-core machine they took 43 min (linking the kernel to
+the platform), 7 min (logic optimization), 71 min (placement), 33 min (routing)
+and 19 min (bitstream). The build is finished when `build.log` ends with
+`Total elapsed time` for the link step and `automata.hw.xclbin` exists. It
+should report that the kernel clock (`ulp_ucs_aclk_kernel_00`, listed first) achieved
+the full 300 MHz:
+
+```bash
+grep 'Achieved Freq' ReLev/fpga/automata.hw.xclbin.info   # 300 MHz, then 500 MHz
+```
+
+To rebuild from scratch, run `make -C ReLev/fpga cleanall` first; otherwise
+`make` rebuilds only what is older than the kernel sources.
+
+After the compile step you can confirm the kernel was not hit by the
+miscompile described above before spending three hours on the link:
+
+```bash
+grep -E "configuring|32'd128" ReLev/fpga/all_builds/hw/automata.hw/krnl_automata/krnl_automata/solution/syn/verilog/krnl_automata_mark_input_packets.v
+```
+
+A correct build has a `configuring` register and the only use of `32'd128` is
+the line that clears it (`packetcounter... != 32'd128`). If instead a packet
+counter compared with `== 32'd128` decides whether a packet is data, stop and
+fix the source.
 
 If your installed U280 platform lives at a different path than the Makefile
 assumes, pass it explicitly:
@@ -150,6 +191,31 @@ make -C ReLev/fpga \
   DEVICE=/opt/xilinx/platforms/<installed-u280-platform>/<platform>.xpfm \
   automata xclbin
 ```
+
+#### Validate a new image
+
+Check every newly built image on the card before trusting a genome run. Use a
+small input (the mitochondrial chromosome is ideal; any run creates
+`<genome>_split/chrM.txt`) and call the kernel three times without
+reprogramming, changing the edit distance in the middle:
+
+```bash
+cd ReLev/fpga
+for ed in 6 0 6; do
+  timeout 120 ./host.exe automata.hw.xclbin ../../genome/hg38_only_chrs_split/chrM.txt ../../sgRNAs.txt $ed \
+    | grep -c '^Match'
+done
+```
+
+| Result | Meaning |
+| --- | --- |
+| Three counts printed within seconds; the first and third are equal and the second is much smaller | Correct: the image reconfigures on every call. |
+| Three equal counts | The image ignores reconfiguration after its first call (kernel without resets). |
+| `timeout` kills the first run at `Running Kernel` | The image hangs (the miscompile above). |
+
+A hung kernel stays hung until the device is reprogrammed, and XRT does not
+reprogram when asked to load the image that is already loaded. Load any other
+image once (for example by running `host.exe` with it) before testing again.
 
 ### 3. Check your guide file
 
@@ -203,34 +269,43 @@ Notes on this command:
 
 ### Running repeatedly on one device
 
-ReLev's detection-position counter is **not reset between kernel
-invocations**. Each call adds the padded length of its input to the counter,
-which is device-global, 32 bits wide, and survives `load_xclbin` because XRT
-skips reprogramming when the image is already loaded. A call's positions
-therefore carry an arbitrary base: the total input submitted to the device
-before it, modulo 2^32. A single-shot host on a freshly programmed device
-never notices; this adapter invokes the kernel once per chromosome *and*
-strand, so it must correct for it.
+AutoFFinder invokes the kernel once per chromosome *and* strand, so one run is
+about 50 kernel calls on the same programmed device. The current kernel resets
+its state on every call: it reads the guides and edit distance from the
+4096-byte pattern block at the start of the input and reports each match at its
+1-based end position in the sequence.
 
-`relev_jni.cpp` measures the base on every call instead of assuming it. The
-kernel scans the 4096-byte pattern block like any other input, so each guide
-matches its own text there, at a known offset. With base `B`, guide `g`'s exact
-self-match is reported at `B - 4096 + g * 32 + 23`, and sequence position `j`
-at `B + j`. `B` is the value for which all 128 self-matches are present; the
-adapter then rebases every position, drops the pattern-block matches and the
-matches in the trailing alignment padding (neither has a genomic coordinate),
-and fails with an error if the self-matches are missing or any position falls
-outside the call's input.
+Images built from the kernel without resets behave differently after their
+first call, and `relev_jni.cpp` still supports them for positions. In those
+images the position counter keeps running across calls (it is device-global,
+32 bits wide, and survives `load_xclbin`, because XRT skips reprogramming when
+the image is already loaded), and the pattern block is scanned as if it were
+genome. The adapter uses that: each guide matches its own text in the pattern
+block at a known offset, so with base `B`, guide `g`'s exact self-match is
+reported at `B - 4096 + g * 32 + 23` and sequence position `j` at `B + j`. `B`
+is the value for which all 128 self-matches are present. The adapter rebases
+every position and drops the pattern-block matches and the matches in the
+trailing alignment padding. When no self-matches are present the pattern block
+was consumed as configuration, the base is 0, and positions are used as they
+are. In both cases a position outside the call's input is an error.
+
+The adapter cannot detect that such an image ignored a *changed edit distance*:
+the records look valid. That is the reason to build and validate the current
+kernel rather than rely on an older image.
 
 The adapter also zeroes the output buffer before each run. The kernel writes
 only as many records as it finds, so a call producing fewer records than its
 predecessor would otherwise leave stale records ahead of the old terminator.
 
-Verified on a full hg38 run (25 records, both strands, 128 guides, edit
-distance 6, one process, 843 s of stage-2-inclusive wall time): 48,430,569
-alignments. The chr1 forward rows are identical to a `file`-mode run on a
-capture from a different image and the standalone host (2,068,289 rows), and
-the chr21 rows are identical to a standalone chr21 run (603,678 rows).
+Verified on full hg38 runs (25 records, both strands, 128 guides, edit
+distance 6, one process): 48,430,569 alignments, in 676 s with an image built
+from the current sources and 843 s with an image of the older, non-resetting
+kind. The two outputs contain exactly the same rows. The chr1 forward rows are
+identical to a `file`-mode run on a capture from a different image and the
+standalone host (2,068,289 rows), and the chr21 rows are identical to a
+standalone chr21 run (603,678 rows). On chr21 the current image also matches
+the older one record for record at edit distance 3, when the older one is
+freshly programmed with that edit distance.
 
 ### FPGA constraints
 
@@ -255,10 +330,15 @@ the chr21 rows are identical to a standalone chr21 run (603,678 rows).
 - The FPGA output buffer is sized from the chromosome input. The kernel does
   not expose an explicit output-capacity guard, so an unusually dense match set
   can exceed the allocated output buffer.
-- ReLev also scans the pattern block and the zero padding used to align each
-  input to a 64-byte transfer, and reports matches in both. The JNI adapter
-  removes them; the standalone `fpga/host.exe` does not, so text captures made
-  with it contain a few hundred such records per chromosome.
+- ReLev also scans the zero padding used to align each input to a 64-byte
+  transfer (and, in images without per-call resets, the pattern block) and
+  reports matches there. The JNI adapter removes them; the standalone
+  `fpga/host.exe` does not, so text captures made with it can contain such
+  records.
+- An input shorter than the 4096-byte pattern block never completes: the
+  end-of-input marker arrives inside the configuration window and is not
+  forwarded. The adapter always sends the full block, so this only affects
+  hand-written hosts.
 
 See [`ReLev/README.md`](ReLev/README.md) for ReLev-specific build details.
 
