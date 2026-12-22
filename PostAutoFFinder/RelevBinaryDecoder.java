@@ -18,17 +18,29 @@ public final class RelevBinaryDecoder {
         }
 
         ByteBuffer records = source.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-        IntArrayBuilder positions = new IntArrayBuilder();
-        IntArrayBuilder targetIds = new IntArrayBuilder();
+        int offset = records.position();
+        int limit = records.limit();
+
+        // Most records carry one or two targets, so size the output once from the
+        // record count instead of growing it from a small array.
+        int recordCount = (limit - offset) / MATCH_RECORD_BYTES;
+        int capacity = (int) Math.min(
+                Integer.MAX_VALUE - 8L,
+                Math.max(1_024L, recordCount + (long) recordCount / 4));
+        int[] positions = new int[capacity];
+        int[] targetIds = new int[capacity];
+        int count = 0;
         int[] lastPosition = new int[targetCount];
         Arrays.fill(lastPosition, -1);
 
         boolean foundTerminator = false;
-        while (records.remaining() >= MATCH_RECORD_BYTES) {
-            int position = records.getInt();
-            int matchMask = Short.toUnsignedInt(records.getShort());
-            int groupId = Byte.toUnsignedInt(records.get());
-            int valid = Byte.toUnsignedInt(records.get());
+        for (; offset + MATCH_RECORD_BYTES <= limit; offset += MATCH_RECORD_BYTES) {
+            // One record: uint32 position, uint16 match mask, uint8 group, uint8 valid.
+            long record = records.getLong(offset);
+            int position = (int) record;
+            int matchMask = (int) (record >>> 32) & 0xFFFF;
+            int groupId = (int) (record >>> 48) & 0xFF;
+            int valid = (int) (record >>> 56) & 0xFF;
 
             if (valid == 0) {
                 foundTerminator = true;
@@ -38,29 +50,37 @@ public final class RelevBinaryDecoder {
                 throw new IllegalArgumentException("Invalid FPGA match record");
             }
 
-            int groupOffset = groupId * TARGETS_PER_GROUP;
-            for (int bit = 0; bit < TARGETS_PER_GROUP; bit++) {
-                if ((matchMask & (1 << bit)) == 0) {
-                    continue;
-                }
+            if (count > positions.length - TARGETS_PER_GROUP) {
+                int grown = (int) Math.min(
+                        Integer.MAX_VALUE - 8L, positions.length + (long) positions.length / 2 + TARGETS_PER_GROUP);
+                positions = Arrays.copyOf(positions, grown);
+                targetIds = Arrays.copyOf(targetIds, grown);
+            }
 
-                int targetId = groupOffset + bit;
+            int groupOffset = groupId * TARGETS_PER_GROUP;
+            // Visit only the set bits, lowest first.
+            while (matchMask != 0) {
+                int targetId = groupOffset + Integer.numberOfTrailingZeros(matchMask);
+                matchMask &= matchMask - 1;
+
                 if (targetId >= targetCount) {
                     throw new IllegalArgumentException(
                             "FPGA match references target " + targetId
                                     + " but only " + targetCount + " targets were provided");
                 }
-                if (position < lastPosition[targetId]) {
+                int previous = lastPosition[targetId];
+                if (position < previous) {
                     throw new IllegalStateException(
                             "FPGA positions decreased for target " + targetId + ": "
-                                    + lastPosition[targetId] + " to " + position);
+                                    + previous + " to " + position);
                 }
-                if (position == lastPosition[targetId]) {
+                if (position == previous) {
                     continue;
                 }
 
-                positions.add(position);
-                targetIds.add(targetId);
+                positions[count] = position;
+                targetIds[count] = targetId;
+                count++;
                 lastPosition[targetId] = position;
             }
         }
@@ -69,22 +89,6 @@ public final class RelevBinaryDecoder {
             throw new IllegalArgumentException("FPGA output does not contain a termination record");
         }
         return new AutoOffTargetSearchAlign.PositionsRes(
-                targetIds.toArray(), positions.toArray());
-    }
-
-    private static final class IntArrayBuilder {
-        private int[] values = new int[1_024];
-        private int size;
-
-        private void add(int value) {
-            if (size == values.length) {
-                values = Arrays.copyOf(values, values.length * 2);
-            }
-            values[size++] = value;
-        }
-
-        private int[] toArray() {
-            return Arrays.copyOf(values, size);
-        }
+                Arrays.copyOf(targetIds, count), Arrays.copyOf(positions, count));
     }
 }
