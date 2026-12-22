@@ -293,14 +293,21 @@ The adapter cannot detect that such an image ignored a *changed edit distance*:
 the records look valid. That is the reason to build and validate the current
 kernel rather than rely on an older image.
 
+The adapter opens the device, loads the image and parses the guide file on the
+first call and reuses them afterwards; each is redone only if its file's path,
+size or modification time changes. The chromosome is read directly into the
+FPGA input buffer, so a call costs little more than the kernel itself (about
+2 s for chr1, of which 1.5 s is the kernel). Set `RELEV_JNI_TIMING=1` to print
+the time spent in each phase of every call to stderr.
+
 The adapter also zeroes the output buffer before each run. The kernel writes
 only as many records as it finds, so a call producing fewer records than its
 predecessor would otherwise leave stale records ahead of the old terminator.
 
 Verified on full hg38 runs (25 records, both strands, 128 guides, edit
-distance 6, one process): 48,430,569 alignments, in 676 s with an image built
-from the current sources and 843 s with an image of the older, non-resetting
-kind. The two outputs contain exactly the same rows. The chr1 forward rows are
+distance 6, one process): 48,430,569 alignments in 111 s with an image built
+from the current sources. An image of the older, non-resetting kind produces
+exactly the same rows. The chr1 forward rows are
 identical to a `file`-mode run on a capture from a different image and the
 standalone host (2,068,289 rows), and the chr21 rows are identical to a
 standalone chr21 run (603,678 rows). On chr21 the current image also matches
