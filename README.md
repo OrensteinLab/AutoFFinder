@@ -616,6 +616,19 @@ Summarize all captures for one edit distance:
 java -cp bin PostAutoFFinder.RawBinaryBatchBenchmark <raw-root> <edit-distance>
 ```
 
+FPGA kernel, simulated (needs Vitis HLS, no card and no input files):
+
+```bash
+source /tools/Xilinx/Vitis_HLS/2023.2/settings64.sh
+make -C ReLev/fpga csim    # C simulation
+make -C ReLev/fpga cosim   # also synthesizes and simulates the generated RTL
+```
+
+This calls the kernel five times in one run with different guides and edit
+distances and checks every call's records, ending with `RESULT PASS` or
+`RESULT FAIL`. Run `cosim` after changing the kernel and before building an
+image; see [`ReLev/README.md`](ReLev/README.md).
+
 ## Notes
 
 - PostAutoFFinder processes chromosome and strand files sequentially while
