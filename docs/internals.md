@@ -79,7 +79,7 @@ only as many records as it finds, so a call producing fewer records than its
 predecessor would otherwise leave stale records ahead of the old terminator.
 
 Verified on full hg38 runs (25 records, both strands, 128 guides, edit
-distance 6, one process): 48,430,569 alignments in 111 s with an image built
+distance 6, one process): 48,430,569 alignments in 93 s with an image built
 from the current sources. An image of the older, non-resetting kind produces
 exactly the same rows. The chr1 forward rows are
 identical to a `file`-mode run on a capture from a different image and the
@@ -87,6 +87,74 @@ standalone host (2,068,289 rows), and the chr21 rows are identical to a
 standalone chr21 run (603,678 rows). On chr21 the current image also matches
 the older one record for record at edit distance 3, when the older one is
 freshly programmed with that edit distance.
+
+## Where the time goes
+
+One full hg38 run (128 guides, edit distance 6, 32 threads, per-chromosome
+files already split and in the file cache) takes about 93 s:
+
+| Component | Time | Share |
+| --- | --- | --- |
+| **Stage 1: candidate generation** | **52.8 s** | **57%** |
+| FPGA kernel running (50 calls) | 37.1 s | 40% |
+| Copying records out and rebasing positions | 4.8 s | 5% |
+| Reading chromosome files into the FPGA input buffer | 3.1 s | 3% |
+| Decoding records into Java candidates | 2.5 s | 3% |
+| Zeroing the output buffer | 1.1 s | 1% |
+| Transfers to and from the card | 1.0 s | 1% |
+| Opening the device, image and guides | 0.3 s | under 1% |
+| Other (Java buffer allocation, call overhead) | 2.9 s | 3% |
+| **Stage 2: alignment and writing the CSV** | **34.4 s** | **37%** |
+| **Reading each chromosome into Java for stage 2** | **5.9 s** | **6%** |
+
+The FPGA returns 287.8 million candidates, which stage 2 reduces to 48.4
+million alignments. Opening the device takes a few seconds longer when the
+card has to be reprogrammed with a different image. The first run on a new
+genome also splits the FASTA, which adds about a minute.
+
+The stage 1 rows other than decoding come from `RELEV_JNI_TIMING=1`; the Java
+rows were measured with temporary timers around the calls in
+`processChromosome` and are not printed by a normal run.
+
+## Engines compared
+
+`experiment.sh` can run either engine (`ENGINE=relev`, the default, or
+`ENGINE=full-fpga`). The second is the kernel and C++ host of the separate
+AutoFFinder-FPGA project: ReLev's automata with PostAutoFFinder's alignment
+behind them as pipeline logic, and an automata stage that takes one clock per
+symbol where ReLev's takes 58 clocks per 32 symbols.
+
+Full hg38, 128 guides, default limits, 32 threads, result written to a new
+file on the same disk, three runs each:
+
+| | `relev` | `full-fpga` |
+| --- | ---: | ---: |
+| Wall time | 92.4 to 93.0 s | 23.6 to 24.4 s |
+| Kernel time | 37.1 s | 21.3 s (includes input transfer) |
+| Candidates returned to the host | 287,844,801 | 0 |
+| Rows | 48,430,569 | identical |
+| Row order | varies between runs | sorted; the file is byte-identical between runs |
+
+Checks made on the card before adopting it:
+
+- The full-genome rows equal the `relev` rows (same sorted checksum) in every
+  run.
+- On hg38 chr21 and chrM as downloaded from UCSC (lowercase bases, wrapped
+  lines), the rows equal the `relev` rows under ten settings: the defaults; 4
+  and 0 edits; 1 and 0 bulges; 3 mismatches; PAM edits allowed; and
+  best-in-window with windows of 50 and 10. The two engines were alternated,
+  so each run reprogrammed the card.
+- Its own tests pass against this repository's Java: 1.5 million generated
+  alignments case by case, and twelve end-to-end comparisons both as software
+  and on the card.
+
+Limits that differ from `relev`: the default image validates at most 2 bulges
+and refuses a larger request with an error (the Java accepts more); guides
+must be 23 symbols of A, C, G, T or N.
+
+Overwriting a large existing result file in place is slow on ext4, because the
+whole new file is flushed before the run can end (23 s became 60 to 80 s
+here). `experiment.sh` therefore removes the old result first in this mode.
 
 ## Known gaps
 

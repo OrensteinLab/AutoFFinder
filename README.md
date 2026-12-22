@@ -82,9 +82,11 @@ the build detached, checking it, and validating the image on the card.
 ./experiment.sh
 ```
 
-The whole human genome with 128 guides takes two to three minutes and writes
-`results/run.csv` (about 6 GB). The first run also splits the genome into
-per-chromosome files next to the FASTA.
+The whole human genome with 128 guides takes about a minute and a half and
+writes `results/run.csv` (about 6 GB). The first run also splits the genome
+into per-chromosome files next to the FASTA, which adds about a minute.
+[Where the time goes](docs/internals.md#where-the-time-goes) breaks the run
+down.
 
 To check your setup, the provided guides on the genome above give 48,430,569
 alignments. Row order varies between runs, so compare sorted output:
@@ -100,6 +102,28 @@ GENOME=/data/genome.fa GUIDES=my_guides.txt MAX_EDITS=4 OUT_PREFIX=results/ed4 .
 ```
 
 The top of [`experiment.sh`](experiment.sh) lists them all.
+
+### Faster: validate on the FPGA too
+
+`ENGINE=full-fpga` uses the kernel from the separate AutoFFinder-FPGA
+project, which generates the candidates and validates them on the card, so no
+Java runs. It writes the same rows about four times faster:
+
+| Engine | Full hg38, 128 guides, 6 edits | Rows |
+| --- | --- | --- |
+| `relev` (default): ReLev on the FPGA, validation in Java | about 93 s | 48,430,569 |
+| `full-fpga`: both stages on the FPGA | about 24 s | identical |
+
+```bash
+ENGINE=full-fpga ./experiment.sh
+```
+
+It expects a built checkout of AutoFFinder-FPGA next to this repository
+(`../AutoFFinder-FPGA`, or set `AUTOFFINDER_FPGA`); build it by following its
+README. Differences: the guide file may hold 1 to 128 guides, at most 2 bulges
+are supported by the default image, no `_split` directories are needed, and
+rows come out sorted. [Engines compared](docs/internals.md#engines-compared)
+has the details and the checks behind the table.
 
 ## Output
 
@@ -157,6 +181,6 @@ The full list is in the [reference](docs/reference.md#error-messages).
 - `ReLev/`: stage 1 for the FPGA (a Git submodule).
 - `Stomata/`: stage 1 for the GPU.
 - `examples/toy/`: small synthetic genome, guides and candidates.
-- `experiment.sh`: full-genome FPGA run.
+- `experiment.sh`: full-genome FPGA run, with either engine.
 - `sgRNAs.txt`: example guide file with 128 guides.
 - `docs/`: the documents listed above.
