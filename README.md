@@ -50,7 +50,19 @@ them straight to Java, with no intermediate files.
 - A guide file with **exactly 128 guides**, one per line including the PAM
   (`sgRNAs.txt` is provided).
 
-**1. Build the FPGA image and the native library** (once; the image takes
+**1. Get the genome** (once; about 3 GB). This downloads the 25 hg38
+chromosomes from UCSC into one FASTA file:
+
+```bash
+mkdir -p genome
+for c in $(seq 1 22) X Y M; do
+  curl -fsSL https://hgdownload.soe.ucsc.edu/goldenPath/hg38/chromosomes/chr$c.fa.gz | gunzip -c
+done > genome/hg38_only_chrs.fa
+```
+
+Any FASTA works; lowercase bases and wrapped lines are fine.
+
+**2. Build the FPGA image and the native library** (once; the image takes
 about 3 hours):
 
 ```bash
@@ -64,15 +76,22 @@ make -C ReLev/fpga automata xclbin jni
 [Building and validating the FPGA image](docs/fpga-image.md) covers running
 the build detached, checking it, and validating the image on the card.
 
-**2. Run**
+**3. Run**
 
 ```bash
 ./experiment.sh
 ```
 
-The whole human genome with 128 guides takes about two minutes and writes
-`results/run.csv`. The first run also splits the genome into per-chromosome
-files next to the FASTA, which takes extra time once.
+The whole human genome with 128 guides takes two to three minutes and writes
+`results/run.csv` (about 6 GB). The first run also splits the genome into
+per-chromosome files next to the FASTA.
+
+To check your setup, the provided guides on the genome above give 48,430,569
+alignments. Row order varies between runs, so compare sorted output:
+
+```bash
+LC_ALL=C sort results/run.csv | md5sum    # 753d668cd452149b5f32dffe672793bf
+```
 
 Settings are environment variables, for example:
 
