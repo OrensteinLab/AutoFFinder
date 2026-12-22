@@ -45,13 +45,20 @@ Progress is in `build.log` and under `all_logs/hw/`. The link step reports six
 numbered tasks; on a 32-core machine they took 43 min (linking the kernel to
 the platform), 7 min (logic optimization), 71 min (placement), 33 min (routing)
 and 19 min (bitstream). The build is finished when `build.log` ends with
-`Total elapsed time` for the link step and `automata.hw.xclbin` exists. It
-should report that the kernel clock (`ulp_ucs_aclk_kernel_00`, listed first) achieved
-the full 300 MHz:
+`Total elapsed time` for the link step and `automata.hw.xclbin` exists. Check
+the frequency the kernel clock (`ulp_ucs_aclk_kernel_00`, listed first)
+achieved:
 
 ```bash
-grep 'Achieved Freq' ReLev/fpga/automata.hw.xclbin.info   # 300 MHz, then 500 MHz
+grep 'Achieved Freq' ReLev/fpga/automata.hw.xclbin.info   # 286.3 MHz, then 500 MHz
 ```
+
+The platform's maximum is 300 MHz. The current kernel, whose automata take one
+clock per symbol, closed timing at 286.3 MHz in the build this was written
+from; v++ then lowers the kernel clock to that value by itself and the image
+is correct, just proportionally slower than at 300 MHz. The earlier kernel
+(1.8 clocks per symbol, `make FLAT=0`) reached the full 300 MHz
+but is still about 1.6 times slower overall.
 
 To rebuild from scratch, run `make -C ReLev/fpga cleanall` first; otherwise
 `make` rebuilds only what is older than the kernel sources.

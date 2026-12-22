@@ -79,7 +79,7 @@ only as many records as it finds, so a call producing fewer records than its
 predecessor would otherwise leave stale records ahead of the old terminator.
 
 Verified on full hg38 runs (25 records, both strands, 128 guides, edit
-distance 6, one process): 48,430,569 alignments in 93 s with an image built
+distance 6, one process): 48,430,569 alignments in about 85 s with an image built
 from the current sources. An image of the older, non-resetting kind produces
 exactly the same rows. The chr1 forward rows are
 identical to a `file`-mode run on a capture from a different image and the
@@ -91,46 +91,58 @@ freshly programmed with that edit distance.
 ## Where the time goes
 
 One full hg38 run (128 guides, edit distance 6, 32 threads, per-chromosome
-files already split and in the file cache) takes about 93 s:
+files already split and in the file cache):
 
-| Component | Time | Share |
-| --- | --- | --- |
-| **Stage 1: candidate generation** | **52.8 s** | **57%** |
-| FPGA kernel running (50 calls) | 37.1 s | 40% |
-| Copying records out and rebasing positions | 4.8 s | 5% |
-| Reading chromosome files into the FPGA input buffer | 3.1 s | 3% |
-| Decoding records into Java candidates | 2.5 s | 3% |
-| Zeroing the output buffer | 1.1 s | 1% |
-| Transfers to and from the card | 1.0 s | 1% |
-| Opening the device, image and guides | 0.3 s | under 1% |
-| Other (Java buffer allocation, call overhead) | 2.9 s | 3% |
-| **Stage 2: alignment and writing the CSV** | **34.4 s** | **37%** |
-| **Reading each chromosome into Java for stage 2** | **5.9 s** | **6%** |
+| Component | Time |
+| --- | --- |
+| **Stage 1: candidate generation** | **about 39 s** |
+| FPGA kernel running (50 calls) | 22.5 s |
+| Copying records out and rebasing positions | 5.1 s |
+| Reading chromosome files into the FPGA input buffer | 3.5 s |
+| Decoding records into Java candidates | 2.5 s |
+| Zeroing the output buffer | 1.0 s |
+| Transfers to and from the card | 1.2 s |
+| Opening the device, image and guides | 0.3 s |
+| Other (Java buffer allocation, call overhead) | 2.9 s |
+| **Stage 2: alignment and writing the CSV** | **34.4 s** |
+| **Reading each chromosome into Java for stage 2** | **5.9 s** |
+
+The rows add up to about 79 s. Whole runs measured 83 to 87 s, on a machine
+that was also running two other FPGA builds at the time.
+
+The kernel takes one clock per genome symbol. It took 37.1 s when the automata
+stage restarted a 32-iteration pipeline for every input packet, which Vitis HLS
+schedules as 58 clocks per 32 symbols; with the sequence handled in one loop it
+takes 22.5 s and returns the same records. Under the same load, the image with
+the earlier stage ran 104 to 109 s against 89 to 91 s for the current one
+(each including a few seconds to reprogram the card).
 
 The FPGA returns 287.8 million candidates, which stage 2 reduces to 48.4
 million alignments. Opening the device takes a few seconds longer when the
 card has to be reprogrammed with a different image. The first run on a new
 genome also splits the FASTA, which adds about a minute.
 
-The stage 1 rows other than decoding come from `RELEV_JNI_TIMING=1`; the Java
-rows were measured with temporary timers around the calls in
-`processChromosome` and are not printed by a normal run.
+The stage 1 rows other than decoding and "other" come from
+`RELEV_JNI_TIMING=1` on the current image. The Java rows were measured with
+temporary timers around the calls in `processChromosome`, on the previous
+image; the kernel change does not affect them.
 
 ## Engines compared
 
 `experiment.sh` can run either engine (`ENGINE=relev`, the default, or
 `ENGINE=full-fpga`). The second is the kernel and C++ host of the separate
 AutoFFinder-FPGA project: ReLev's automata with PostAutoFFinder's alignment
-behind them as pipeline logic, and an automata stage that takes one clock per
-symbol where ReLev's takes 58 clocks per 32 symbols.
+behind them as pipeline logic. The one-clock-per-symbol automata stage ReLev
+now uses came from that project.
 
 Full hg38, 128 guides, default limits, 32 threads, result written to a new
 file on the same disk, three runs each:
 
 | | `relev` | `full-fpga` |
 | --- | ---: | ---: |
-| Wall time | 92.4 to 93.0 s | 23.6 to 24.4 s |
-| Kernel time | 37.1 s | 21.3 s (includes input transfer) |
+| Wall time | 83 to 87 s | 23.6 to 24.4 s |
+| Kernel time | 22.5 s | 21.3 s (includes input transfer) |
+| Kernel clock | 286.3 MHz | 300 MHz |
 | Candidates returned to the host | 287,844,801 | 0 |
 | Rows | 48,430,569 | identical |
 | Row order | varies between runs | sorted; the file is byte-identical between runs |

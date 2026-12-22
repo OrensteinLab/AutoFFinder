@@ -107,11 +107,11 @@ The top of [`experiment.sh`](experiment.sh) lists them all.
 
 `ENGINE=full-fpga` uses the kernel from the separate AutoFFinder-FPGA
 project, which generates the candidates and validates them on the card, so no
-Java runs. It writes the same rows about four times faster:
+Java runs. It writes the same rows more than three times faster:
 
 | Engine | Full hg38, 128 guides, 6 edits | Rows |
 | --- | --- | --- |
-| `relev` (default): ReLev on the FPGA, validation in Java | about 93 s | 48,430,569 |
+| `relev` (default): ReLev on the FPGA, validation in Java | about 85 s | 48,430,569 |
 | `full-fpga`: both stages on the FPGA | about 24 s | identical |
 
 ```bash

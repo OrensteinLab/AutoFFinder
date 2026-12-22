@@ -8,7 +8,7 @@
 #              are read, so argument 13 is passed as "unused".
 #   full-fpga  One kernel from the AutoFFinder-FPGA project generates and
 #              validates candidates; its C++ host writes the same CSV rows.
-#              About four times faster; needs that project built (see
+#              More than three times faster; needs that project built (see
 #              AUTOFFINDER_FPGA below). No Java is involved.
 #
 # Override any of the variables below from the environment, e.g.
